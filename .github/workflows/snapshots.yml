@@ -7,7 +7,7 @@ name: Save odds
 # and the script keeps whichever lands on the right Eastern hour.
 on:
   schedule:
-    - cron: "0 * * * *"     # every hour -> saves only while games are on
+    - cron: "4 * * * *"     # every hour (a few minutes past, when GitHub is less busy) -> saves only while games are on
     - cron: "5 14 * * *"    # 9:05 or 10:05 AM Eastern  -> start of day
     - cron: "5 15 * * *"    # 10:05 or 11:05 AM Eastern -> start of day
     - cron: "30 6 * * *"    # 1:30 or 2:30 AM Eastern   -> end of day
