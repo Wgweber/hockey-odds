@@ -1,0 +1,72 @@
+name: Save daily odds
+
+# Saves every matchup's win chances at the start and end of each day.
+# GitHub's clock is UTC, so each save is listed at two times; the script keeps
+# whichever lands on the right Eastern hour (standard or daylight time) and
+# skips the other.
+on:
+  schedule:
+    - cron: "0 14 * * *"    # 9 or 10 AM Eastern   -> start of day
+    - cron: "0 15 * * *"    # 10 or 11 AM Eastern  -> start of day
+    - cron: "30 6 * * *"    # 1:30 or 2:30 AM Eastern -> end of day
+    - cron: "30 7 * * *"    # 2:30 or 3:30 AM Eastern -> end of day
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: "Which save to run now"
+        required: true
+        default: "start"
+        type: choice
+        options: [start, end]
+
+permissions:
+  contents: write   # only to commit data/history.json back to this repo
+
+concurrency:
+  group: save-odds
+  cancel-in-progress: false
+
+jobs:
+  save:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: pip install numpy requests tzdata
+
+      - name: Which save is this?
+        id: kind
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "kind=${{ inputs.kind }}" >> "$GITHUB_OUTPUT"
+            echo "force=--force" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "0 14 * * *" ] || [ "${{ github.event.schedule }}" = "0 15 * * *" ]; then
+            echo "kind=start" >> "$GITHUB_OUTPUT"
+          else
+            echo "kind=end" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save the odds
+        run: python snapshot.py ${{ steps.kind.outputs.kind }} ${{ steps.kind.outputs.force }}
+
+      - name: Commit them
+        run: |
+          git config user.name "odds-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/history.json
+          if git diff --cached --quiet; then
+            echo "Nothing new to save."
+            exit 0
+          fi
+          git commit -m "Save ${{ steps.kind.outputs.kind }}-of-day odds"
+          for i in 1 2 3; do
+            git pull --rebase --quiet && git push && exit 0
+            sleep 5
+          done
+          exit 1
