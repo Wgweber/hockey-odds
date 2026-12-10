@@ -1,82 +1,123 @@
-"""Save every matchup's odds at the start or end of the day.
+"""Save every matchup's odds as a point on the graph.
 
-Run by GitHub Actions twice a day (see .github/workflows/snapshots.yml):
+Run by GitHub Actions (see .github/workflows/snapshots.yml):
 
-    python snapshot.py start    # about 10 AM Eastern, before any games
-    python snapshot.py end      # about 2:30 AM Eastern, after the late games
+    python snapshot.py start     # about 10 AM Eastern, before any games
+    python snapshot.py hourly    # every hour; only saves while games are on
+    python snapshot.py end       # about 2:30 AM Eastern, after the late games
 
-GitHub runs each job at two clock times so it lands on the right Eastern
-hour in both standard and daylight time. The script skips a run that is too
-early or that's already been saved. Add --force to run regardless.
+"hourly" saves from the first puck drop of the day until the last game is
+final: with games at 5, 7 and 10 it saves at 5:00, 6:00, 7:00 ... until done.
+Add --force to save regardless of the time checks.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from config import LEAGUE_ID
-from odds import engine, espn, history
-from odds.timeutil import now_et
+from odds import engine, espn
+from odds.store import StoreError, save_point, store_from_env, week_path
+from odds.timeutil import ET, now_et
 
 START_EARLIEST_HOUR = 10   # Eastern
 END_EARLIEST_HOUR = 2      # Eastern, the night after
+EARLY_MINUTES = 15         # an hourly run this close before puck drop counts
+
+
+def games_on_now(now: datetime) -> bool:
+    """True from just before the day's first game until its last game is final.
+    Checks yesterday too, for late games that run past midnight."""
+    for d in {now.date(), (now - timedelta(hours=6)).date()}:
+        try:
+            sb = espn.scoreboard(d.strftime("%Y%m%d"))
+        except espn.ESPNError:
+            continue
+        events = sb.get("events") or []
+        if not events:
+            continue
+        starts = []
+        for ev in events:
+            try:
+                starts.append(datetime.fromisoformat(ev["date"].replace("Z", "+00:00")))
+            except (KeyError, ValueError):
+                pass
+        states = [((ev.get("status") or {}).get("type") or {}).get("state", "pre") for ev in events]
+        if all(s == "post" for s in states):
+            continue
+        if "in" in states or (starts and now >= min(starts) - timedelta(minutes=EARLY_MINUTES)):
+            return True
+    return False
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("kind", choices=["start", "end"])
-    ap.add_argument("--force", action="store_true", help="ignore the time-of-day and already-saved checks")
+    ap.add_argument("kind", choices=["start", "hourly", "end", "check"])
+    ap.add_argument("--force", action="store_true", help="ignore the time-of-day checks")
     ap.add_argument("--sims", type=int, default=engine.DEFAULT_SIMS)
     args = ap.parse_args()
 
     now = now_et()
-    if args.kind == "start":
-        day = now.date()
-        too_early = now.hour < START_EARLIEST_HOUR
-    else:
-        day = (now - timedelta(hours=8)).date()   # 2:30 AM closes out yesterday
-        too_early = now.hour < END_EARLIEST_HOUR or now.hour >= 12
-    hist = history.load()
+    if args.kind == "check":   # just confirm saving works (Actions > Save odds > Run workflow > check)
+        try:
+            store_from_env().update("data/_check.json", lambda d: {"last_check": now.isoformat(timespec="seconds")},
+                                    "Check that saving works")
+        except StoreError as exc:
+            print(f"ERROR: {exc}")
+            return 1
+        print("Saving works: wrote data/_check.json on the odds-data branch.")
+        return 0
+    day = (now - timedelta(hours=8)).date() if args.kind == "end" else now.date()
     if not args.force:
-        if too_early:
-            print(f"Skipping: {now:%H:%M} ET is outside the {args.kind}-of-day window.")
+        if args.kind == "start" and now.hour < START_EARLIEST_HOUR:
+            print(f"Skipping: {now:%H:%M} ET is before the start-of-day save.")
             return 0
-        season_guess = hist.get("snapshots", [{}])[-1].get("season") if hist.get("snapshots") else None
-        if season_guess and history.has_snapshot(hist, season_guess, args.kind, day.isoformat()):
-            print(f"Skipping: the {args.kind}-of-day odds for {day} are already saved.")
+        if args.kind == "end" and not (END_EARLIEST_HOUR <= now.hour < 12):
+            print(f"Skipping: {now:%H:%M} ET is outside the end-of-day window.")
+            return 0
+        if args.kind == "hourly" and not games_on_now(now):
+            print(f"Skipping: no games on at {now:%H:%M} ET.")
             return 0
 
+    store = store_from_env()
     try:
         state = engine.build_state(engine.fetch_raw(LEAGUE_ID))
     except espn.LeagueNotPublic as exc:
         print(f"ERROR: {exc}")
         return 1
 
+    if args.kind in ("start", "end") and not args.force:
+        data = store.read(week_path(state.season, state.mp)) or {}
+        prev = store.read(week_path(state.season, state.mp - 1)) or {}
+        for d in (data, prev):
+            if any(p.get("kind") == args.kind and p.get("date") == day.isoformat() for p in d.get("points", [])):
+                print(f"Skipping: the {args.kind}-of-day odds for {day} are already saved.")
+                return 0
+
     target_sp = state.cal.sp_of(day)
     if args.kind == "end" and state.prev_days and target_sp in state.prev_days:
         # ESPN has already moved on to the next matchup: that week is over.
         results = [engine.final_result(state, m) for m in state.prev_matchups if m.away is not None]
-        week = engine.week_info(state, previous=True)
-        period = state.mp - 1
+        week, period = engine.week_info(state, previous=True), state.mp - 1
     else:
         results = engine.run_all(state, n=args.sims)
-        week = engine.week_info(state)
-        period = state.mp
+        week, period = engine.week_info(state), state.mp
 
-    snap = {"season": state.season, "kind": args.kind, "date": day.isoformat(),
-            "taken_at": now.isoformat(timespec="seconds"), "period": period, "week": week,
-            "league_name": state.name,
-            "matchups": [history.trim_result(r) for r in results]}
-    hist["league_id"] = LEAGUE_ID
-    history.add_snapshot(hist, snap)
-    history.save(hist)
-    print(f"Saved {args.kind}-of-day odds for {day} (matchup period {period}, {len(results)} matchups).")
+    when = now
+    if args.kind == "end":   # plot it at the end of the day it closes
+        when = datetime.combine(day, datetime.min.time(), tzinfo=ET) + timedelta(hours=23, minutes=59)
+    try:
+        save_point(store, state.season, period, week, state.name, args.kind,
+                   when.isoformat(timespec="seconds"), results, date=day.isoformat())
+    except StoreError as exc:
+        print(f"ERROR: {exc}")
+        return 1
+    print(f"Saved {args.kind} odds at {now:%a %H:%M} ET (matchup period {period}, {len(results)} matchups).")
     for r in results:
-        if r.get("bye"):
-            continue
-        print(f"  {r['home']['name']} {r['home_win']:.0%}  vs  {r['away']['name']} {r['away_win']:.0%}")
+        if not r.get("bye"):
+            print(f"  {r['home']['name']} {r['home_win']:.0%}  vs  {r['away']['name']} {r['away_win']:.0%}")
     return 0
 
 

@@ -13,3 +13,6 @@ SIMULATIONS = int(os.environ.get("SIMULATIONS", "20000"))
 # How long the site reuses data it just read from ESPN, so a burst of button
 # presses doesn't hit ESPN over and over (seconds).
 LIVE_DATA_SECONDS = 60
+
+# The GitHub repository that holds the saved odds (on its "odds-data" branch).
+GITHUB_REPO = os.environ.get("ODDS_REPO", "Wgweber/hockey-odds")

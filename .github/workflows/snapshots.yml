@@ -1,15 +1,17 @@
-name: Save daily odds
+name: Save odds
 
-# Saves every matchup's win chances at the start and end of each day.
-# GitHub's clock is UTC, so each save is listed at two times; the script keeps
-# whichever lands on the right Eastern hour (standard or daylight time) and
-# skips the other.
+# Saves every matchup's win chances as graph points: at the start of the day,
+# every hour while games are on, and at the end of the day. The points go on
+# this repo's "odds-data" branch, so saving never restarts the website.
+# GitHub's clock is UTC: the start and end saves are listed at two times each
+# and the script keeps whichever lands on the right Eastern hour.
 on:
   schedule:
-    - cron: "0 14 * * *"    # 9 or 10 AM Eastern   -> start of day
-    - cron: "0 15 * * *"    # 10 or 11 AM Eastern  -> start of day
-    - cron: "30 6 * * *"    # 1:30 or 2:30 AM Eastern -> end of day
-    - cron: "30 7 * * *"    # 2:30 or 3:30 AM Eastern -> end of day
+    - cron: "0 * * * *"     # every hour -> saves only while games are on
+    - cron: "5 14 * * *"    # 9:05 or 10:05 AM Eastern  -> start of day
+    - cron: "5 15 * * *"    # 10:05 or 11:05 AM Eastern -> start of day
+    - cron: "30 6 * * *"    # 1:30 or 2:30 AM Eastern   -> end of day
+    - cron: "30 7 * * *"    # 2:30 or 3:30 AM Eastern   -> end of day
   workflow_dispatch:
     inputs:
       kind:
@@ -17,10 +19,10 @@ on:
         required: true
         default: "start"
         type: choice
-        options: [start, end]
+        options: [start, hourly, end, check]
 
 permissions:
-  contents: write   # only to commit data/history.json back to this repo
+  contents: write   # only to save the odds files on the odds-data branch
 
 concurrency:
   group: save-odds
@@ -43,30 +45,14 @@ jobs:
       - name: Which save is this?
         id: kind
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "kind=${{ inputs.kind }}" >> "$GITHUB_OUTPUT"
-            echo "force=--force" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.schedule }}" = "0 14 * * *" ] || [ "${{ github.event.schedule }}" = "0 15 * * *" ]; then
-            echo "kind=start" >> "$GITHUB_OUTPUT"
-          else
-            echo "kind=end" >> "$GITHUB_OUTPUT"
-          fi
+          case "${{ github.event_name }}:${{ github.event.schedule }}" in
+            workflow_dispatch:*) echo "kind=${{ inputs.kind }}" >> "$GITHUB_OUTPUT"; echo "force=--force" >> "$GITHUB_OUTPUT" ;;
+            *"5 14 * * *"|*"5 15 * * *") echo "kind=start" >> "$GITHUB_OUTPUT" ;;
+            *"30 6 * * *"|*"30 7 * * *") echo "kind=end" >> "$GITHUB_OUTPUT" ;;
+            *) echo "kind=hourly" >> "$GITHUB_OUTPUT" ;;
+          esac
 
       - name: Save the odds
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python snapshot.py ${{ steps.kind.outputs.kind }} ${{ steps.kind.outputs.force }}
-
-      - name: Commit them
-        run: |
-          git config user.name "odds-bot"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/history.json
-          if git diff --cached --quiet; then
-            echo "Nothing new to save."
-            exit 0
-          fi
-          git commit -m "Save ${{ steps.kind.outputs.kind }}-of-day odds"
-          for i in 1 2 3; do
-            git pull --rebase --quiet && git push && exit 0
-            sleep 5
-          done
-          exit 1

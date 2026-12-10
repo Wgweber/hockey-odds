@@ -13,7 +13,8 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from odds import engine, espn, history  # noqa: E402
+from odds import engine, espn  # noqa: E402
+from odds import store as store_mod  # noqa: E402
 from odds.lineup import best_lineup, hungarian  # noqa: E402
 from odds.sim import Contribution, sample_contribution  # noqa: E402
 from tests.fake_espn import LEAGUE_ID, FakeLeague, install  # noqa: E402
@@ -38,8 +39,12 @@ def test_only_espn_read_hosts_allowed():
 
 
 def test_code_never_writes_to_espn():
-    """No POST/PUT/PATCH/DELETE, no sessions or cookies, anywhere in the code."""
+    """No POST/PUT/PATCH/DELETE, no sessions or cookies, outside the GitHub odds store."""
     for path in list((ROOT / "odds").glob("*.py")) + [ROOT / "app.py", ROOT / "snapshot.py"]:
+        if path.name == "store.py":
+            src = path.read_text()
+            assert "espn" not in src.lower().replace("espn's", "")
+            continue
         src = path.read_text()
         assert not re.search(r"requests\.(post|put|patch|delete|Session|request)\b", src), path
         assert "cookies" not in src.replace("no cookies", "").replace("No cookies", "").replace("login cookies", ""), path
@@ -190,24 +195,107 @@ def test_locked_players_are_not_moved_after_games_start():
                 assert in_best == (spot.slot not in (7, 8)), state.players[spot.player_id].name
 
 
-# --- History ------------------------------------------------------------------------
+# --- Saved points ---------------------------------------------------------------
 
-def test_snapshot_history_roundtrip(tmp_path, monkeypatch):
+def test_save_points_local(tmp_path):
     _, state = make_state(live_mode="pre")
     results = engine.run_all(state, n=2000, seed=2)
-    hist = history.empty(LEAGUE_ID)
-    for kind, day, taken in (("start", "2026-12-07", "2026-12-07T10:01:00-05:00"),
-                             ("end", "2026-12-07", "2026-12-08T02:31:00-05:00"),
-                             ("start", "2026-12-08", "2026-12-08T10:02:00-05:00")):
-        history.add_snapshot(hist, {"season": 2027, "kind": kind, "date": day, "taken_at": taken, "period": 10,
-                                    "week": engine.week_info(state), "matchups": [history.trim_result(r) for r in results]})
-    history.add_snapshot(hist, {"season": 2027, "kind": "start", "date": "2026-12-08", "taken_at": "2026-12-08T10:30:00-05:00",
-                                "period": 10, "week": engine.week_info(state), "matchups": [history.trim_result(r) for r in results]})
-    p = tmp_path / "h.json"
-    history.save(hist, p)
-    back = history.load(p)
-    assert len(back["snapshots"]) == 3            # the re-run replaced the earlier 12/8 start
-    series = history.matchup_series(back, 2027, 10, results[0]["key"])
-    assert [s["kind"] for s in series] == ["start", "end", "start"]
-    assert series[1]["t"].hour == 23               # end-of-day sits at the end of the day it closes
-    json.dumps(back)
+    st_ = store_mod.Store(local_dir=str(tmp_path))
+    wk = engine.week_info(state)
+    store_mod.save_point(st_, 2027, 10, wk, state.name, "start", "2026-12-08T10:05:00-05:00", results, date="2026-12-08")
+    store_mod.save_point(st_, 2027, 10, wk, state.name, "run", "2026-12-08T19:40:00-05:00", results[:1])
+    store_mod.save_point(st_, 2027, 10, wk, state.name, "hourly", "2026-12-08T19:00:00-05:00", results)
+    data = st_.read(store_mod.week_path(2027, 10))
+    assert [p["kind"] for p in data["points"]] == ["start", "hourly", "run"]
+    k0, k1 = results[0]["key"], results[1]["key"]
+    assert data["latest"][k0]["kind"] == "run" and data["latest"][k1]["kind"] == "hourly"
+    assert st_.read(store_mod.INDEX)["weeks"]["2027-10"]["first"] == wk["first"]
+    json.dumps(data)
+
+
+class FakeGitHub:
+    """Enough of GitHub's contents API to test saving, including a write
+    clash with another saver."""
+
+    def __init__(self, clash_once=True):
+        self.files, self.branch, self.clash = {}, False, clash_once
+
+    def __call__(self, method, url, **kw):
+        import base64, hashlib
+
+        class R:
+            def __init__(s, code, body=None):
+                s.status_code, s._b = code, body or {}
+
+            def json(s):
+                return s._b
+        if "/git/ref/heads/odds-data" in url:
+            return R(200 if self.branch else 404)
+        if url.endswith("/repos/o/r"):
+            return R(200, {"default_branch": "main"})
+        if "/git/ref/heads/main" in url:
+            return R(200, {"object": {"sha": "abc"}})
+        if url.endswith("/git/refs"):
+            self.branch = True
+            return R(201)
+        path = url.split("/contents/")[1]
+        if method == "GET":
+            if path not in self.files:
+                return R(404)
+            text = self.files[path]
+            return R(200, {"content": base64.b64encode(text.encode()).decode(), "sha": hashlib.sha1(text.encode()).hexdigest()})
+        if method == "PUT":
+            if not self.branch:
+                return R(404)
+            body = kw["json"]
+            cur = self.files.get(path)
+            if cur is not None and body.get("sha") != hashlib.sha1(cur.encode()).hexdigest():
+                return R(409)
+            if self.clash and cur is not None:      # someone else saves first
+                self.clash = False
+                d = json.loads(cur)
+                d["points"].append({"t": "2026-12-08T19:00:00-05:00", "kind": "hourly", "m": {}})
+                self.files[path] = json.dumps(d)
+                return R(409)
+            self.files[path] = base64.b64decode(body["content"]).decode()
+            return R(201)
+
+
+def test_save_points_github_api_handles_new_branch_and_clash(monkeypatch):
+    gh = FakeGitHub()
+    st_ = store_mod.Store("o/r", "token")
+    monkeypatch.setattr(st_, "_http", gh)
+    monkeypatch.setattr(store_mod.time, "sleep", lambda s: None)
+    r = {"key": "10:1:2", "home": {"score": 1.0}, "away": {"score": 2.0}, "home_win": 0.4, "away_win": 0.6, "tie": 0}
+    store_mod.save_point(st_, 2027, 10, {"first": "2026-12-07"}, "L", "start", "2026-12-08T10:00:00-05:00", [r])
+    store_mod.save_point(st_, 2027, 10, {"first": "2026-12-07"}, "L", "run", "2026-12-08T20:00:00-05:00", [r])
+    data = json.loads(gh.files["data/2027-10.json"])
+    assert [p["kind"] for p in data["points"]] == ["start", "hourly", "run"]   # the other saver's point kept
+    assert data["latest"]["10:1:2"]["kind"] == "run"
+
+
+def test_store_only_talks_to_github():
+    st_ = store_mod.Store("o/r", "t")
+    with pytest.raises(ValueError):
+        st_._http("GET", "https://lm-api-reads.fantasy.espn.com/x")
+
+
+def test_hourly_window(monkeypatch):
+    import snapshot
+    from datetime import datetime
+    from odds.timeutil import ET
+
+    def sb(states, starts):
+        return {"events": [{"date": s, "status": {"type": {"state": st}}} for st, s in zip(states, starts)]}
+    starts = ["2026-12-08T22:00Z", "2026-12-09T00:00Z", "2026-12-09T03:00Z"]   # 5, 7, 10 PM Eastern
+    boards = {}
+    monkeypatch.setattr(snapshot.espn, "scoreboard", lambda d: boards.get(d, {"events": []}))
+    boards["20261208"] = sb(["pre", "pre", "pre"], starts)
+    assert not snapshot.games_on_now(datetime(2026, 12, 8, 16, 0, tzinfo=ET))
+    assert snapshot.games_on_now(datetime(2026, 12, 8, 17, 0, tzinfo=ET))     # 5:00 run, puck drop pending
+    boards["20261208"] = sb(["post", "pre", "pre"], starts)
+    assert snapshot.games_on_now(datetime(2026, 12, 8, 18, 0, tzinfo=ET))     # gap between games
+    boards["20261208"] = sb(["post", "post", "in"], starts)
+    assert snapshot.games_on_now(datetime(2026, 12, 9, 0, 0, tzinfo=ET))      # past midnight, late game on
+    boards["20261208"] = sb(["post", "post", "post"], starts)
+    assert not snapshot.games_on_now(datetime(2026, 12, 9, 1, 0, tzinfo=ET))  # all done

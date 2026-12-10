@@ -15,7 +15,8 @@ import pandas as pd
 import streamlit as st
 
 from config import LEAGUE_ID, LIVE_DATA_SECONDS, SIMULATIONS
-from odds import engine, espn, history
+from odds import engine, espn
+from odds.store import INDEX, StoreError, save_point, store_from_env, week_path
 from odds.timeutil import ET, fmt_time, now_et
 
 st.set_page_config(page_title="Matchup odds", layout="centered")
@@ -127,41 +128,65 @@ def current_state():
 
 @st.cache_resource
 def live_store():
-    return {"lock": threading.Lock(), "runs": {}}
+    """Runs made on this server since it started (shown right away, even
+    before they're saved to GitHub)."""
+    return {"lock": threading.Lock(), "runs": {}, "version": 0}
 
 
-def store_result(season, result, source):
-    store = live_store()
-    with store["lock"]:
-        store["runs"][(season, result["period"], result["key"])] = {
-            "result": result, "at": now_et(), "source": source}
+def _secrets():
+    try:
+        return {k: st.secrets[k] for k in ("GITHUB_TOKEN", "GITHUB_REPO") if k in st.secrets}
+    except Exception:
+        return {}
+
+
+@st.cache_resource
+def data_store():
+    return store_from_env(_secrets())
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _read(path, version):
+    try:
+        return data_store().read(path)
+    except (StoreError, Exception):
+        return None
+
+
+def read_week(season, period):
+    return _read(week_path(season, period), live_store()["version"]) or {}
+
+
+def read_index():
+    return _read(INDEX, live_store()["version"]) or {"weeks": {}}
 
 
 def stored(season, period, key):
     return live_store()["runs"].get((season, period, key))
 
 
-@st.cache_data(show_spinner=False)
-def _history_at(mtime: float):
-    return history.load()
-
-
-def load_history():
-    try:
-        mtime = history.HISTORY_PATH.stat().st_mtime
-    except FileNotFoundError:
-        mtime = 0.0
-    return _history_at(mtime)
-
-
-def run_matchups(keys, source):
+def run_matchups(keys, source="run"):
+    """Run the chosen matchups, show them at once, and save them as a graph point."""
     state = fresh_state()
-    done = 0
-    for m in state.matchups:
-        if m.key in keys:
-            store_result(state.season, engine.run_matchup(state, m, n=SIMULATIONS), source)
-            done += 1
-    return done
+    results = [engine.run_matchup(state, m, n=SIMULATIONS) for m in state.matchups if m.key in keys]
+    now = now_et()
+    store = live_store()
+    with store["lock"]:
+        for r in results:
+            store["runs"][(state.season, r["period"], r["key"])] = {"result": r, "at": now, "source": source,
+                                                                    "saved": False}
+    ds = data_store()
+    if ds.can_write and results:
+        try:
+            save_point(ds, state.season, state.mp, engine.week_info(state), state.name, source,
+                       now.isoformat(timespec="seconds"), results)
+            with store["lock"]:
+                for r in results:
+                    store["runs"][(state.season, r["period"], r["key"])]["saved"] = True
+                store["version"] += 1
+        except StoreError as exc:
+            st.warning(f"This run couldn't be saved to the graph ({exc}).")
+    return len(results)
 
 
 # ---------------------------------------------------------------------------
@@ -185,21 +210,34 @@ def pts(x):
 
 
 def source_label(src):
-    return {"start": "start-of-day save", "end": "end-of-day save", "button": "button press",
-            "all": "run all"}.get(src, src)
+    return {"start": "start-of-day save", "end": "end-of-day save", "hourly": "hourly save",
+            "run": "simulation run"}.get(src, src)
 
 
-def latest_for(hist, season, period, key):
-    """The newest result for a matchup: a saved snapshot or a button press."""
-    series = history.matchup_series(hist, season, period, key)
+def _at(iso):
+    return datetime.fromisoformat(iso).astimezone(ET)
+
+
+def latest_for(week_data, season, period, key):
+    """The newest full result for a matchup, and its graph points."""
+    series = []
+    for p in week_data.get("points", []):
+        v = (p.get("m") or {}).get(key)
+        if v:
+            series.append({"t": _at(p["t"]), "kind": p.get("kind", "run"), "date": p.get("date"),
+                           "hw": v[0], "aw": v[1], "tie": v[2], "hs": v[3], "as": v[4]})
     best = None
-    if series:
-        last = series[-1]
-        taken = last["t"]
-        best = {"result": last["result"], "at": taken, "source": last["kind"]}
+    saved = (week_data.get("latest") or {}).get(key)
+    if saved:
+        best = {"result": saved["result"], "at": _at(saved["at"]), "source": saved.get("kind", "run")}
     run = stored(season, period, key)
-    if run and (best is None or run["at"] >= best["at"] - timedelta(minutes=1)):
+    if run and (best is None or run["at"] >= best["at"]):
         best = run
+        if not run.get("saved") or not any(abs((pt["t"] - run["at"]).total_seconds()) < 1 for pt in series):
+            r = run["result"]
+            series.append({"t": run["at"], "kind": "run", "date": None, "hw": r["home_win"], "aw": r["away_win"],
+                           "tie": r.get("tie", 0), "hs": r["home"]["score"], "as": r["away"]["score"]})
+    series.sort(key=lambda x: x["t"])
     return best, series
 
 
@@ -226,20 +264,20 @@ def scoreboard_table(r):
     return f"<table class='mu'>{head}{''.join(rows)}</table>"
 
 
-def chance_chart(series, latest, week):
+KINDS = {"start": "Start of day", "hourly": "Hourly", "end": "End of day", "run": "Simulation run"}
+SHAPES = {"Start of day": ("circle", "#000"), "Hourly": ("circle", "#fff"),
+          "End of day": ("square", "#000"), "Simulation run": ("diamond", "#fff")}
+
+
+def chance_chart(series, week):
     """Line graph of the first-listed team's win chance across the week."""
     rows = []
     for pt in series:
-        r = pt["result"]
-        start_kind = pt["kind"] == "start"
-        rows.append({"t": pt["t"], "win": 100 * r["home_win"], "kind": "Start of day" if start_kind else "End of day",
-                     "label": f"{'Start' if start_kind else 'End'} of {datetime.fromisoformat(pt['date']).strftime('%a %b %d')}",
-                     "score": f"{pts(r['home']['score'])} – {pts(r['away']['score'])}"})
-    if latest and latest.get("source") in ("button", "all") and (not series or latest["at"] > series[-1]["t"]):
-        r = latest["result"]
-        rows.append({"t": latest["at"], "win": 100 * r["home_win"], "kind": "Latest run",
-                     "label": f"Run at {latest['at'].strftime('%a')} {fmt_time(latest['at'])}",
-                     "score": f"{pts(r['home']['score'])} – {pts(r['away']['score'])}"})
+        kind = KINDS.get(pt["kind"], "Simulation run")
+        when = (f"End of {datetime.fromisoformat(pt['date']).strftime('%a %b %d')}" if pt["kind"] == "end" and pt.get("date")
+                else f"{kind}, {pt['t'].strftime('%a')} {fmt_time(pt['t'])}")
+        rows.append({"t": pt["t"], "win": 100 * pt["hw"], "kind": kind, "label": when,
+                     "score": f"{pts(pt['hs'])} – {pts(pt['as'])}"})
     if not rows:
         return None
     df = pd.DataFrame(rows)
@@ -254,15 +292,13 @@ def chance_chart(series, latest, week):
                             tickColor="#000", grid=False, labelExpr="datum.value + '%'", labelFontSize=12))
     tooltip = [alt.Tooltip("label:N", title="When"), alt.Tooltip("win:Q", title="Win chance (%)", format=".0f"),
                alt.Tooltip("score:N", title="Score")]
-    kinds = [k for k in ("Start of day", "End of day", "Latest run") if k in set(df["kind"])]
-    shape_of = {"Start of day": "circle", "End of day": "square", "Latest run": "diamond"}
-    fill_of = {"Start of day": "#000", "End of day": "#000", "Latest run": "#fff"}
+    kinds = [k for k in SHAPES if k in set(df["kind"])]
     half = alt.Chart(pd.DataFrame({"win": [50]})).mark_rule(color="#000", strokeDash=[3, 3], strokeWidth=1).encode(y="win:Q")
     line = alt.Chart(df).mark_line(color="#000", strokeWidth=2).encode(x=x, y=y)
-    dots = alt.Chart(df).mark_point(size=70, stroke="#000", strokeWidth=1.5, opacity=1).encode(
+    dots = alt.Chart(df).mark_point(size=60, stroke="#000", strokeWidth=1.5, opacity=1).encode(
         x=x, y=y, tooltip=tooltip,
-        shape=alt.Shape("kind:N", scale=alt.Scale(domain=kinds, range=[shape_of[k] for k in kinds]), legend=None),
-        fill=alt.Fill("kind:N", scale=alt.Scale(domain=kinds, range=[fill_of[k] for k in kinds]), legend=None))
+        shape=alt.Shape("kind:N", scale=alt.Scale(domain=kinds, range=[SHAPES[k][0] for k in kinds]), legend=None),
+        fill=alt.Fill("kind:N", scale=alt.Scale(domain=kinds, range=[SHAPES[k][1] for k in kinds]), legend=None))
     hit = alt.Chart(df).mark_point(size=600, opacity=0).encode(x=x, y=y, tooltip=tooltip)
     return (half + line + dots + hit).properties(height=170).configure_view(stroke=None).configure(
         background="#fff", font="sans-serif")
@@ -295,8 +331,8 @@ def lineup_block(r, as_of):
         st.markdown(html, unsafe_allow_html=True)
 
 
-def matchup_card(season, period, key, week, hist, is_current, names):
-    latest, series = latest_for(hist, season, period, key)
+def matchup_card(season, period, key, week, week_data, is_current, names):
+    latest, series = latest_for(week_data, season, period, key)
     with st.container(border=True, key=f"card-{period}-{key.replace(':', '-')}"):
         if latest is None:
             st.markdown(f"**{names.get('home', '?')} vs {names.get('away', '?')}**")
@@ -321,15 +357,15 @@ def matchup_card(season, period, key, week, hist, is_current, names):
             if st.button("Run simulation", key=f"run-{key}"):
                 with st.spinner("Reading ESPN and playing out the rest of the week…"):
                     try:
-                        run_matchups({key}, "button")
+                        run_matchups({key})
                     except espn.ESPNError as exc:
                         st.error(f"Couldn't read ESPN just now: {exc}")
                 st.rerun(scope="fragment")
         if latest is not None and not latest["result"].get("bye"):
-            chart = chance_chart(series, latest, week)
+            chart = chance_chart(series, week)
             if chart is not None:
                 st.markdown(f"<div class='small'><b>{latest['result']['home']['name']}</b> win chance through the week"
-                            " &nbsp;·&nbsp; ● start of day &nbsp;■ end of day &nbsp;◇ latest run</div>",
+                            " &nbsp;·&nbsp; ● start of day &nbsp;○ hourly &nbsp;■ end of day &nbsp;◇ simulation run</div>",
                             unsafe_allow_html=True)
                 st.altair_chart(chart, width="stretch")
             if is_current and not latest["result"].get("final"):
@@ -338,9 +374,9 @@ def matchup_card(season, period, key, week, hist, is_current, names):
 
 @st.fragment(run_every=timedelta(seconds=60))
 def matchups_section(season, period, week, keys, names, is_current):
-    hist = load_history()
+    week_data = read_week(season, period)
     for key in keys:
-        matchup_card(season, period, key, week, hist, is_current, names.get(key, {}))
+        matchup_card(season, period, key, week, week_data, is_current, names.get(key, {}))
 
 
 # ---------------------------------------------------------------------------
@@ -352,8 +388,13 @@ def week_label(week):
     return f"{a.strftime('%b')} {a.day} – {b.strftime('%b')} {b.day}"
 
 
+def _names(results):
+    return {k: {"home": r["result"]["home"]["name"], "away": (r["result"].get("away") or {}).get("name", "bye")}
+            for k, r in results.items()}
+
+
 def main():
-    hist = load_history()
+    index = read_index()
     state, problem = current_state()
 
     if state is not None:
@@ -365,20 +406,19 @@ def main():
                          "away": state.teams[m.away].name if m.away in state.teams else "bye"}
                  for m in state.matchups}
     else:
-        snaps = hist.get("snapshots") or []
-        if not snaps:
+        if not index.get("weeks"):
             st.title("Matchup odds")
             st.error(problem)
             return
-        last = snaps[-1]
-        season, period, week = last["season"], last["period"], last["week"]
-        league_name = last.get("league_name", "Matchup odds")
-        keys = [r["key"] for r in last["matchups"]]
-        names = {r["key"]: {"home": r["home"]["name"], "away": (r.get("away") or {}).get("name", "bye")}
-                 for r in last["matchups"]}
+        last_key = max(index["weeks"])
+        season, period = int(last_key.split("-")[0]), int(last_key.split("-")[1])
+        week = index["weeks"][last_key]
+        league_name = index.get("league_name", "Matchup odds")
+        latest = read_week(season, period).get("latest") or {}
+        keys, names = sorted(latest), _names(latest)
 
     st.title(league_name)
-    weeks = history.weeks(hist, season)
+    weeks = {int(k.split("-")[1]): w for k, w in index.get("weeks", {}).items() if k.startswith(f"{season}-")}
     weeks[period] = week
     choices = sorted(weeks, reverse=True)
     labels = {p: f"Matchup {p} · {week_label(weeks[p])}" + (" (this week)" if p == period else "") for p in choices}
@@ -393,27 +433,24 @@ def main():
         if is_current and st.button("Run all matchups", width="stretch"):
             with st.spinner("Reading ESPN and playing out every matchup…"):
                 try:
-                    run_matchups(set(keys), "all")
+                    run_matchups(set(keys))
                 except espn.ESPNError as exc:
                     st.error(f"Couldn't read ESPN just now: {exc}")
     if problem:
         st.warning(problem + " Showing the last saved odds.")
 
     if is_current:
-        have_any = any(latest_for(hist, season, period, k)[0] for k in keys)
-        if not have_any:
-            with st.spinner("Running this week's first simulations (about a minute)…"):
+        week_data = read_week(season, period)
+        if not any(latest_for(week_data, season, period, k)[0] for k in keys):
+            with st.spinner("Running this week's first simulations…"):
                 try:
-                    run_matchups(set(keys), "all")
+                    run_matchups(set(keys))
                 except espn.ESPNError as exc:
                     st.error(f"Couldn't read ESPN just now: {exc}")
         matchups_section(season, period, week, keys, names, True)
     else:
-        snap = history.latest_snapshot(hist, season, chosen)
-        past_keys = [r["key"] for r in (snap or {}).get("matchups", [])]
-        past_names = {r["key"]: {"home": r["home"]["name"], "away": (r.get("away") or {}).get("name", "bye")}
-                      for r in (snap or {}).get("matchups", [])}
-        matchups_section(season, chosen, weeks[chosen], past_keys, past_names, False)
+        latest = read_week(season, chosen).get("latest") or {}
+        matchups_section(season, chosen, weeks[chosen], sorted(latest), _names(latest), False)
 
     with st.expander("How these odds work"):
         st.markdown(f"""
@@ -428,8 +465,9 @@ def main():
 - **Injuries:** players listed as out score nothing today; day-to-day players get a reduced chance to play.
 - **Games in progress:** points so far count, and the rest of the game is played out. A goalie in net
   right now has the rest of his game simulated from the current score.
-- **Saved odds:** taken every day at about 10 AM (start of day) and 2:30 AM (end of day) Eastern.
-  **Run simulation** reruns a matchup with the latest ESPN data; everyone viewing the page sees the new result.
+- **Graph points:** saved at about 10 AM (start of day), every hour while games are on, and about 2:30 AM
+  (end of day) Eastern. Every **Run simulation** or **Run all matchups** press is saved as a point too, and
+  everyone viewing the page sees the new result.
 - **Read-only:** this site only reads ESPN's public league data. It never logs in and can't change anything
   in the league.
 """)

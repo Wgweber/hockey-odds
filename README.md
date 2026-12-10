@@ -6,9 +6,11 @@ hockey league (head-to-head points).
 - **Win chance for all 7 matchups**, from 20,000 simulations of the rest of the week.
 - **Run simulation** button on each matchup (and **Run all matchups**) to rerun it
   with the latest ESPN data, including games in progress. Everyone viewing the
-  page sees the new result.
-- **Saved odds at the start and end of every day** (about 10 AM and 2:30 AM
-  Eastern), drawn as a graph of each matchup's win chance across the week.
+  page sees the new result, and every run is saved as a point on the graph.
+- **A graph of each matchup's win chance across the week**, with points saved at
+  the start of every day (about 10 AM Eastern), every hour while games are on
+  (from the first puck drop until the last game is final), at the end of every
+  day (about 2:30 AM), and on every simulation run.
 - **Lineup check**: flags players benched on a day they play, players in the
   lineup with no game or an injury, empty slots, and goalies who aren't starting,
   with each team's win chance as set vs. with its best lineup.
@@ -47,19 +49,15 @@ The league manager opens the league on ESPN → **League** → **Settings** →
 Check that the repository now shows `.github/workflows/snapshots.yml`. Without
 it, the daily saves won't run.
 
-### 3. Turn on the daily saves
+### 3. Turn on the saves
 
 1. In the repository, open the **Actions** tab. If GitHub asks, click
    **I understand my workflows, go ahead and enable them**.
-2. Click **Save daily odds** on the left → **Run workflow** → leave **start** →
-   **Run workflow**.
-3. After a minute or so it should show a green check, and `data/history.json`
-   will have the first saved odds. From now on it runs by itself every morning
-   and night.
-
-If that run fails with a permissions error on the last step: **Settings** →
-**Actions** → **General** → **Workflow permissions** → **Read and write
-permissions** → **Save**, then run it again.
+2. Click **Save odds** on the left → **Run workflow** → choose **check** →
+   **Run workflow**. A green check after a minute means saving works.
+3. That's it: from now on it saves by itself every morning, every hour while
+   games are on, and every night. The saved odds live on the repository's
+   `odds-data` branch, so saving never restarts the website.
 
 ### 4. Put the site online
 
@@ -71,6 +69,30 @@ permissions** → **Save**, then run it again.
 
 Share the web address with your league.
 
+### 5. Let the site save button presses (about 3 minutes)
+
+The site needs its own key to save simulation runs to the graph. Without it
+everything else works, but button presses only show until the site restarts.
+
+1. On GitHub: your picture (top right) → **Settings** → **Developer settings**
+   (bottom left) → **Personal access tokens** → **Fine-grained tokens** →
+   **Generate new token**.
+2. Name it `hockey-odds site`, set an expiration (you'll need a new one when it
+   expires), and under **Repository access** choose **Only select
+   repositories** → `hockey-odds`.
+3. Under **Permissions** → **Repository permissions** → **Contents**, choose
+   **Read and write**. Leave everything else alone.
+4. Click **Generate token** and copy it.
+5. On share.streamlit.io, open your app's **⋮** menu → **Settings** →
+   **Secrets**, paste this line with your token, and click **Save**:
+
+   ```
+   GITHUB_TOKEN = "github_pat_paste_yours_here"
+   ```
+
+The key can only change files in this one repository. Don't share it or put it
+in any file in the repository.
+
 ---
 
 ## Using the site
@@ -78,8 +100,8 @@ Share the web address with your league.
 - **Run simulation** reruns one matchup with fresh ESPN data. It takes a few
   seconds. **Run all matchups** does all seven.
 - The **graph** shows the first-listed team's win chance through the week.
-  Filled circles are start-of-day saves, squares are end-of-day saves, and an
-  open diamond is the latest button press.
+  Filled circles are start-of-day saves, open circles are hourly saves during
+  games, squares are end-of-day saves, and open diamonds are simulation runs.
 - The **lineup check** is for today. Once a player's game starts, ESPN locks
   him, so the check only lists moves that can still be made.
 - The **week menu** at the top shows earlier weeks' saved odds.
@@ -112,8 +134,8 @@ Every request to ESPN goes through one function, `get_json()` in
 read-only data addresses (`lm-api-reads.fantasy.espn.com` and
 `site.api.espn.com`), sends no login or cookies, and refuses anything else.
 There is no code anywhere in the project that changes lineups, rosters,
-trades or settings. The GitHub job only writes `data/history.json` in your own
-repository.
+trades or settings. Saved odds are only written to the `odds-data` branch of
+your own repository (`odds/store.py`).
 
 ## Settings
 
@@ -123,6 +145,8 @@ In `config.py`:
 - `SIMULATIONS`: simulations per matchup (20,000).
 - `LIVE_DATA_SECONDS`: how long the site reuses data it just read from ESPN (60).
 
+- `GITHUB_REPO`: the repository that holds the saved odds (Wgweber/hockey-odds).
+
 The save times are in `.github/workflows/snapshots.yml` (GitHub's clock is
 UTC) and `snapshot.py`.
 
@@ -131,10 +155,11 @@ UTC) and `snapshot.py`.
 - **Sleeping site:** if nobody visits the site for about 12 hours, Streamlit puts
   it to sleep. The next visitor clicks **Yes, get this app back up!** and waits
   about 30 seconds. The daily saves keep running on GitHub either way.
-- **Late saves:** GitHub sometimes starts scheduled jobs late when it's busy,
-  occasionally by up to an hour.
-- **Off-season:** GitHub pauses scheduled jobs in a repository with no commits
-  for 60 days. If the saves stop next season, open the Actions tab and turn the
+- **Late saves:** GitHub sometimes starts scheduled jobs a few minutes late
+  (occasionally much later) when it's busy, so hourly points land "about" on
+  the hour.
+- **Off-season:** GitHub pauses scheduled jobs in a public repository with no
+  activity for 60 days. If the saves stop, open the Actions tab and turn the
   workflow back on.
 - **If ESPN changes its data format**, the site will show an error instead of
   odds. ESPN's fantasy data feed isn't official and has changed before.
