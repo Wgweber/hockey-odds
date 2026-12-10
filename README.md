@@ -114,8 +114,10 @@ in any file in the repository.
   gets a game's worth of fantasy points, drawn from his own game-by-game results
   this season and scored with your league's scoring settings. Early in the
   season his average is blended with ESPN's preseason projection.
-- **Today** uses each team's lineup exactly as set on ESPN. **Later days**
-  assume each manager sets their best lineup for that day.
+- **Lineups:** until the day's first game starts, the odds assume every team
+  sets its best lineup. Once it starts, each team's lineup counts as set on
+  ESPN, so a team's chances drop if it left a player on the bench or kept one in
+  who isn't playing. **Later days** assume best lineups again.
 - **Goalies** only score if they start: ESPN's confirmed or expected starters
   are used when available, otherwise how often the goalie has started this
   season.

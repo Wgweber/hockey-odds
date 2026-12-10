@@ -299,3 +299,20 @@ def test_hourly_window(monkeypatch):
     assert snapshot.games_on_now(datetime(2026, 12, 9, 0, 0, tzinfo=ET))      # past midnight, late game on
     boards["20261208"] = sb(["post", "post", "post"], starts)
     assert not snapshot.games_on_now(datetime(2026, 12, 9, 1, 0, tzinfo=ET))  # all done
+
+
+def test_best_lineups_until_first_game_then_as_set():
+    fake, pre = make_state(live_mode="pre")
+    assert not engine.lineups_locked(pre)
+    m = next(m for m in pre.matchups if 1 in (m.home, m.away))
+    side = "home_win" if m.home == 1 else "away_win"
+    chk = engine.lineup_check(pre, m, 1, 4000, 3)
+    main = engine.simulate_matchup(pre, m, 4000, 3)[side]
+    assert chk["fixed"] > chk["as_set"]
+    assert main == pytest.approx(chk["fixed"])      # before lock: odds assume the best lineup
+    _, live = make_state(live_mode="mixed")
+    assert engine.lineups_locked(live)
+    m = next(m for m in live.matchups if 1 in (m.home, m.away))
+    t1 = live.teams[1]
+    as_set = engine.today_lineup(live, t1)
+    assert engine.simulate_matchup(live, m, 3000, 4)[side] == engine.simulate_matchup(live, m, 3000, 4, {1: as_set})[side]

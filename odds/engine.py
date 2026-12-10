@@ -300,13 +300,34 @@ def _so_far(state: State, m: Matchup, side: str, team_id: int) -> float:
     return score_so_far(raw_side, state.today_sp, live)
 
 
+def lineups_locked(state: State) -> bool:
+    """Has today's first game started? Until then the odds assume every team
+    will set its best lineup; after that, each lineup counts as set."""
+    games = state.games_by_sp.get(state.today_sp, [])
+    if not games:
+        return False
+    known = [state.live[g.id] for g in games if g.id in state.live]
+    if known:
+        return any(gl.state != "pre" for gl in known)
+    first = min((g.start_ms for g in games if g.start_ms), default=0)
+    return bool(first) and state.now_ms >= first
+
+
+def default_lineup_today(state: State, team: Team) -> dict:
+    if lineups_locked(state):
+        return today_lineup(state, team)
+    return best_lineup_for_day(state, team, state.today_sp)
+
+
 def simulate_matchup(state: State, m: Matchup, n: int, seed: int, lineups_today: Optional[dict] = None) -> dict:
+    """lineups_today: {team id: lineup} to use today in place of the default
+    (best lineup before the first game starts, lineup as set after)."""
     lineups_today = lineups_today or {}
     finals = {}
     left = {}
     for side, tid in (("home", m.home), ("away", m.away)):
         team = state.teams[tid]
-        lineup = lineups_today.get(tid) or today_lineup(state, team)
+        lineup = lineups_today[tid] if tid in lineups_today else default_lineup_today(state, team)
         contribs = team_contributions(state, team, lineup)
         rem = simulate_team(contribs, state.models, n, seed, state.goalie_weights)
         finals[side] = _so_far(state, m, side, tid) + rem
@@ -400,7 +421,7 @@ def lineup_check(state: State, m: Matchup, team_id: int, n: int, seed: int) -> d
                                    if _expected(state, state.players[pid], state.today_sp)[1] >= LIKELY)}
     if set(best) != set(as_set):
         side = "home_win" if team_id == m.home else "away_win"
-        result["as_set"] = simulate_matchup(state, m, n, seed)[side]
+        result["as_set"] = simulate_matchup(state, m, n, seed, {team_id: as_set})[side]
         result["fixed"] = simulate_matchup(state, m, n, seed, {team_id: best})[side]
     return result
 

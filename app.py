@@ -494,8 +494,9 @@ def main():
   in a lineup slot gets a game's worth of fantasy points picked at random from his own games this season,
   scored with this league's settings. His average is blended with ESPN's preseason projection while the
   season is young.
-- **Who plays:** only players in active lineup slots on days their NHL team plays. Today uses each team's
-  lineup exactly as set on ESPN. Later days assume each manager sets their best lineup that day.
+- **Who plays:** only players in active lineup slots on days their NHL team plays. Until the day's first
+  game starts, the odds assume every team sets its best lineup. Once it starts, lineups count as set on
+  ESPN, so a team's chances drop if its lineup has mistakes. Later days assume best lineups again.
 - **Goalies** count only if they start. ESPN's confirmed or expected starters are used when available,
   otherwise how often the goalie has started this season.
 - **Injuries:** players listed as out score nothing today; day-to-day players get a reduced chance to play.
