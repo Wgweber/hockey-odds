@@ -50,6 +50,13 @@ table.mu tr.lead td.name { font-weight: 700; }
 ul.check { margin: .1rem 0 .3rem 1.1rem; padding: 0; }
 ul.check li { margin: 0; font-size: .92rem; }
 ul.check.minor li { font-size: .85rem; }
+.lbwrap { display: flex; gap: 1.2rem; margin: .2rem 0 1rem 0; }
+table.lb { flex: 1 1 0; min-width: 0; border-collapse: collapse; font-size: .85rem; font-variant-numeric: tabular-nums; }
+table.lb, table.lb tr, table.lb td, table.lb th { border: none !important; background: #fff !important; }
+table.lb th { font-weight: 400; text-align: right; border-bottom: 1px solid #000 !important; padding: 1px 4px; }
+table.lb td { text-align: right; padding: 1px 4px; }
+table.lb td.rk { width: 1.6em; padding-left: 0; }
+table.lb td.nm, table.lb th:nth-child(2) { text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 0; width: 100%; }
 @media (max-width: 600px) { .rng { display: none; } table.mu td { font-size: .95rem; padding: 4px 3px; } }
 </style>
 """, unsafe_allow_html=True)
@@ -373,8 +380,35 @@ def matchup_card(season, period, key, week, week_data, is_current, names):
 
 
 @st.fragment(run_every=timedelta(seconds=60))
+def leaderboard(week_data, season, period, keys):
+    """All teams ranked by projected points for the week: 1-7 left, 8-14 right."""
+    rows = []
+    for key in keys:
+        latest, _ = latest_for(week_data, season, period, key)
+        if not latest:
+            continue
+        r = latest["result"]
+        for side in ("home", "away"):
+            t = r.get(side)
+            if t:
+                rows.append((r.get(f"{side}_proj", t["score"]), t["name"], t["score"]))
+    if not rows:
+        return
+    rows.sort(key=lambda x: -x[0])
+    half = (len(rows) + 1) // 2
+
+    def table(chunk, start):
+        body = "".join(f"<tr><td class='rk'>{start + i}</td><td class='nm'>{name}</td><td>{pts(proj)}</td></tr>"
+                       for i, (proj, name, _) in enumerate(chunk))
+        return f"<table class='lb'><tr><th></th><th>Team</th><th>Proj.</th></tr>{body}</table>"
+    st.markdown("<div class='small'><b>Projected points this week</b></div>"
+                f"<div class='lbwrap'>{table(rows[:half], 1)}{table(rows[half:], half + 1)}</div>",
+                unsafe_allow_html=True)
+
+
 def matchups_section(season, period, week, keys, names, is_current):
     week_data = read_week(season, period)
+    leaderboard(week_data, season, period, keys)
     for key in keys:
         matchup_card(season, period, key, week, week_data, is_current, names.get(key, {}))
 
