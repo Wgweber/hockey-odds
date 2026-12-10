@@ -367,7 +367,7 @@ def matchup_card(season, period, key, week, week_data, is_current, names):
                         run_matchups({key})
                     except espn.ESPNError as exc:
                         st.error(f"Couldn't read ESPN just now: {exc}")
-                st.rerun(scope="fragment")
+                st.rerun()
         if latest is not None and not latest["result"].get("bye"):
             chart = chance_chart(series, week)
             if chart is not None:
