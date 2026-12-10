@@ -497,7 +497,8 @@ def main():
 - **Who plays:** only players in active lineup slots on days their NHL team plays. Until the day's first
   game starts, the odds assume every team sets its best lineup. Once it starts, lineups count as set on
   ESPN, so a team's chances drop if its lineup has mistakes. Later days assume best lineups again.
-- **Goalies** count only if they start. ESPN's confirmed or expected starters are used when available,
+- **Goalies** count only if they start, and until lineups lock a goalie start that would score negative counts
+  as 0, as if managers always benched a goalie on his bad nights. ESPN's confirmed or expected starters are used when available,
   otherwise how often the goalie has started this season.
 - **Injuries:** players listed as out score nothing today; day-to-day players get a reduced chance to play.
 - **Games in progress:** points so far count, and the rest of the game is played out. A goalie in net

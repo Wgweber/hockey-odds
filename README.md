@@ -118,6 +118,10 @@ in any file in the repository.
   sets its best lineup. Once it starts, each team's lineup counts as set on
   ESPN, so a team's chances drop if it left a player on the bench or kept one in
   who isn't playing. **Later days** assume best lineups again.
+- **Goalies** never drag a projection below 0 for a start that isn't locked
+  in yet: a simulated bad night counts as 0, as if the manager always made the
+  right call on starting him. Once lineups lock, real results count, negatives
+  included.
 - **Goalies** only score if they start: ESPN's confirmed or expected starters
   are used when available, otherwise how often the goalie has started this
   season.

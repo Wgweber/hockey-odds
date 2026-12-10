@@ -316,3 +316,21 @@ def test_best_lineups_until_first_game_then_as_set():
     t1 = live.teams[1]
     as_set = engine.today_lineup(live, t1)
     assert engine.simulate_matchup(live, m, 3000, 4)[side] == engine.simulate_matchup(live, m, 3000, 4, {1: as_set})[side]
+
+
+def test_goalie_bad_starts_count_as_zero_until_locked():
+    class Bad:
+        mu, resid = -1.0, np.array([-6.0, -2.0, 0.0, 3.0, 5.0])
+    free = Contribution(9, 72, 1.0, 1.0, floor_zero=True)
+    locked = Contribution(9, 72, 1.0, 1.0)
+    a = sample_contribution(free, Bad, 20000, 1, {})
+    b = sample_contribution(locked, Bad, 20000, 1, {})
+    assert a.min() >= 0 and b.min() < 0 and a.mean() > b.mean()
+    _, pre = make_state(live_mode="pre")
+    goalie_contribs = [c for t in pre.teams.values() for c in engine.team_contributions(pre, t, engine.today_lineup(pre, t))
+                       if pre.players[c.pid].pos == 5]
+    assert goalie_contribs and all(c.floor_zero for c in goalie_contribs)
+    _, live = make_state(live_mode="mixed")
+    today = [c for t in live.teams.values() for c in engine.team_contributions(live, t, engine.today_lineup(live, t))
+             if live.players[c.pid].pos == 5 and c.sp == live.today_sp]
+    assert today and not any(c.floor_zero for c in today)

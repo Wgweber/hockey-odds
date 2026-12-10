@@ -23,6 +23,7 @@ class Contribution:
     p: float                 # chance he plays (starts, for goalies)
     frac: float = 1.0        # share of the game left
     goalie_live: Optional[dict] = None   # goalie mid-game: score and goals against so far
+    floor_zero: bool = False  # a goalie whose start is still up to the manager: a bad game counts as 0
 
 
 def _rng(seed: int, pid: int, sp: int) -> np.random.Generator:
@@ -48,6 +49,10 @@ def sample_contribution(c: Contribution, model, n: int, seed: int, goalie_weight
         vals = np.full(n, model.mu)
     if c.p < 1.0:
         vals = np.where(rng.random(n) < c.p, vals, 0.0)
+    if c.floor_zero:
+        # Perfect goalie decisions: a start that would score negative is
+        # assumed to be benched instead, so it adds 0.
+        vals = np.maximum(vals, 0.0)
     return vals * c.frac
 
 

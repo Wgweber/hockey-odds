@@ -289,7 +289,10 @@ def team_contributions(state: State, team: Team, lineup_today: dict) -> list:
                         out.append(Contribution(pid, sp, p, gl.frac_left))
                     continue
             p, _ = chance_to_play(pl, model, game.id, sp == state.today_sp, state.starters)
-            out.append(Contribution(pid, sp, p, 1.0))
+            # Goalie games whose lineup isn't locked yet (later days, or today
+            # before the first puck drop) can't count below 0.
+            perfect = pl.pos == GOALIE and (sp > state.today_sp or not lineups_locked(state))
+            out.append(Contribution(pid, sp, p, 1.0, floor_zero=perfect))
     return out
 
 
