@@ -325,7 +325,7 @@ def lineup_block(r, as_of):
         if problems:
             head = f"{name}: {len(problems)} problem{'s' if len(problems) != 1 else ''}"
         else:
-            head = f"{name}: lineup looks good"
+            head = f"{name}: nothing to fix" if (minor or info) else f"{name}: lineup looks good"
         if c.get("as_set") is not None and c.get("fixed") is not None and (problems or minor):
             head += f" · {pct(c['as_set'])} to win as set, {pct(c['fixed'])} with the best lineup"
         html = f"<div class='check-team small'>{head}</div>"
