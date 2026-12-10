@@ -148,8 +148,14 @@ def _secrets():
 
 
 @st.cache_resource
+def _store_for(token, repo):
+    return store_from_env({k: v for k, v in (("GITHUB_TOKEN", token), ("GITHUB_REPO", repo)) if v})
+
+
 def data_store():
-    return store_from_env(_secrets())
+    # keyed by the secrets, so a key added or changed in Streamlit is used right away
+    sec = _secrets()
+    return _store_for(sec.get("GITHUB_TOKEN"), sec.get("GITHUB_REPO"))
 
 
 @st.cache_data(ttl=30, show_spinner=False)
