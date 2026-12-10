@@ -278,8 +278,6 @@ def scoreboard_table(r):
 
 
 KINDS = {"start": "Start of day", "hourly": "Hourly", "end": "End of day", "run": "Simulation run"}
-SHAPES = {"Start of day": ("circle", "#000"), "Hourly": ("circle", "#fff"),
-          "End of day": ("square", "#000"), "Simulation run": ("diamond", "#fff")}
 
 
 def chance_chart(series, week):
@@ -305,15 +303,14 @@ def chance_chart(series, week):
                             tickColor="#000", grid=False, labelExpr="datum.value + '%'", labelFontSize=12))
     tooltip = [alt.Tooltip("label:N", title="When"), alt.Tooltip("win:Q", title="Win chance (%)", format=".0f"),
                alt.Tooltip("score:N", title="Score")]
-    kinds = [k for k in SHAPES if k in set(df["kind"])]
     half = alt.Chart(pd.DataFrame({"win": [50]})).mark_rule(color="#000", strokeDash=[3, 3], strokeWidth=1).encode(y="win:Q")
-    line = alt.Chart(df).mark_line(color="#000", strokeWidth=2).encode(x=x, y=y)
-    dots = alt.Chart(df).mark_point(size=60, stroke="#000", strokeWidth=1.5, opacity=1).encode(
-        x=x, y=y, tooltip=tooltip,
-        shape=alt.Shape("kind:N", scale=alt.Scale(domain=kinds, range=[SHAPES[k][0] for k in kinds]), legend=None),
-        fill=alt.Fill("kind:N", scale=alt.Scale(domain=kinds, range=[SHAPES[k][1] for k in kinds]), legend=None))
-    hit = alt.Chart(df).mark_point(size=600, opacity=0).encode(x=x, y=y, tooltip=tooltip)
-    return (half + line + dots + hit).properties(height=170).configure_view(stroke=None).configure(
+    # One plain line through every saved point. A lone point (the week's first)
+    # gets a small dot so there's something to see until the next point joins it.
+    line = alt.Chart(df).mark_line(
+        color="#000", strokeWidth=2, point=alt.OverlayMarkDef(color="#000", size=30) if len(df) == 1 else False).encode(x=x, y=y)
+    # Invisible, generous hover targets so each point still shows its details.
+    hover = alt.Chart(df).mark_point(size=600, opacity=0).encode(x=x, y=y, tooltip=tooltip)
+    return (half + line + hover).properties(height=170).configure_view(stroke=None).configure(
         background="#fff", font="sans-serif")
 
 
@@ -377,8 +374,7 @@ def matchup_card(season, period, key, week, week_data, is_current, names):
         if latest is not None and not latest["result"].get("bye"):
             chart = chance_chart(series, week)
             if chart is not None:
-                st.markdown(f"<div class='small'><b>{latest['result']['home']['name']}</b> win chance through the week"
-                            " &nbsp;·&nbsp; ● start of day &nbsp;○ hourly &nbsp;■ end of day &nbsp;◇ simulation run</div>",
+                st.markdown(f"<div class='small'><b>{latest['result']['home']['name']}</b> win chance through the week</div>",
                             unsafe_allow_html=True)
                 st.altair_chart(chart, width="stretch")
             if is_current and not latest["result"].get("final"):

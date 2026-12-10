@@ -9,7 +9,7 @@ hockey league (head-to-head points).
   page sees the new result, and every run is saved as a point on the graph.
 - **A graph of each matchup's win chance across the week**, with points saved at
   the start of every day (about 10 AM Eastern), every hour while games are on
-  (from the first puck drop until the last game is final), at the end of every
+  (from the first puck drop until the last game is final, a few minutes past each hour), at the end of every
   day (about 2:30 AM), and on every simulation run.
 - **Lineup check**: flags players benched on a day they play, players in the
   lineup with no game or an injury, empty slots, and goalies who aren't starting,
@@ -99,9 +99,10 @@ in any file in the repository.
 
 - **Run simulation** reruns one matchup with fresh ESPN data. It takes a few
   seconds. **Run all matchups** does all seven.
-- The **graph** shows the first-listed team's win chance through the week.
-  Filled circles are start-of-day saves, open circles are hourly saves during
-  games, squares are end-of-day saves, and open diamonds are simulation runs.
+- The **graph** shows the first-listed team's win chance through the week as
+  one line through every saved point (start of day, hourly during games, end of
+  day, and every simulation run). Hover over the line to see each point's time
+  and score.
 - The **lineup check** is for today. Once a player's game starts, ESPN locks
   him, so the check only lists moves that can still be made.
 - The **week menu** at the top shows earlier weeks' saved odds.
