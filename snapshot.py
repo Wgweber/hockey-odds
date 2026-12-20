@@ -52,6 +52,15 @@ def games_on_now(now: datetime) -> bool:
     return False
 
 
+def todays_games_started(now: datetime) -> bool:
+    try:
+        sb = espn.scoreboard(now.strftime("%Y%m%d"))
+    except espn.ESPNError:
+        return False
+    return any(((ev.get("status") or {}).get("type") or {}).get("state", "pre") != "pre"
+               for ev in sb.get("events") or [])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("kind", choices=["start", "hourly", "end", "check"])
@@ -69,13 +78,19 @@ def main() -> int:
             return 1
         print("Saving works: wrote data/_check.json on the odds-data branch.")
         return 0
-    day = (now - timedelta(hours=8)).date() if args.kind == "end" else now.date()
+    # GitHub often starts these hours late, so go by what has happened, not the
+    # clock: an end-of-day save closes out yesterday and only counts until
+    # today's first game starts; a start-of-day save only counts until then too.
+    day = now.date() - timedelta(days=1) if args.kind == "end" else now.date()
     if not args.force:
         if args.kind == "start" and now.hour < START_EARLIEST_HOUR:
             print(f"Skipping: {now:%H:%M} ET is before the start-of-day save.")
             return 0
-        if args.kind == "end" and not (END_EARLIEST_HOUR <= now.hour < 12):
-            print(f"Skipping: {now:%H:%M} ET is outside the end-of-day window.")
+        if args.kind == "end" and now.hour < END_EARLIEST_HOUR:
+            print(f"Skipping: {now:%H:%M} ET is too early for the end-of-day save.")
+            return 0
+        if args.kind in ("start", "end") and todays_games_started(now):
+            print(f"Skipping: today's games have already started, too late for a {args.kind}-of-day save.")
             return 0
         if args.kind == "hourly" and not games_on_now(now):
             print(f"Skipping: no games on at {now:%H:%M} ET.")
@@ -110,7 +125,8 @@ def main() -> int:
         when = datetime.combine(day, datetime.min.time(), tzinfo=ET) + timedelta(hours=23, minutes=59)
     try:
         save_point(store, state.season, period, week, state.name, args.kind,
-                   when.isoformat(timespec="seconds"), results, date=day.isoformat())
+                   when.isoformat(timespec="seconds"), results, date=day.isoformat(),
+                   run_iso=now.isoformat(timespec="seconds"))
     except StoreError as exc:
         print(f"ERROR: {exc}")
         return 1

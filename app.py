@@ -242,7 +242,8 @@ def latest_for(week_data, season, period, key):
     best = None
     saved = (week_data.get("latest") or {}).get(key)
     if saved:
-        best = {"result": saved["result"], "at": _at(saved["at"]), "source": saved.get("kind", "run")}
+        # never let a saved time in the future outrank a fresh run
+        best = {"result": saved["result"], "at": min(_at(saved["at"]), now_et()), "source": saved.get("kind", "run")}
     run = stored(season, period, key)
     if run and (best is None or run["at"] >= best["at"]):
         best = run

@@ -150,10 +150,21 @@ def compact(result: dict) -> list:
             round(result["home"]["score"], 1), round((result.get("away") or {}).get("score", 0), 1)]
 
 
+def _ts(iso: str) -> float:
+    from datetime import datetime
+    return datetime.fromisoformat(iso).timestamp()
+
+
 def save_point(store: Store, season: int, period: int, week: dict, league_name: str, kind: str,
-               when_iso: str, results: list, date: Optional[str] = None) -> None:
+               when_iso: str, results: list, date: Optional[str] = None,
+               run_iso: Optional[str] = None) -> None:
     """Add one point (any number of matchups) to the week's file, and keep each
-    matchup's newest full result."""
+    matchup's newest full result.
+
+    when_iso is where the point sits on the graph; run_iso is when the odds
+    were actually worked out (an end-of-day point is drawn at 11:59 PM but may
+    have been worked out the next morning). "Newest" always goes by run_iso."""
+    run_iso = run_iso or when_iso
     results = [r for r in results if not r.get("bye")]
     path = week_path(season, period)
 
@@ -167,8 +178,8 @@ def save_point(store: Store, season: int, period: int, week: dict, league_name: 
         data["points"].sort(key=lambda p: p["t"])
         for r in results:
             old = data["latest"].get(r["key"])
-            if old is None or old["at"] <= when_iso:
-                data["latest"][r["key"]] = {"at": when_iso, "kind": kind, "result": r}
+            if old is None or _ts(old["at"]) <= _ts(run_iso):
+                data["latest"][r["key"]] = {"at": run_iso, "kind": kind, "result": r}
         return data
 
     store.update(path, change, f"Save {kind} odds")

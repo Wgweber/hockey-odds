@@ -334,3 +334,38 @@ def test_goalie_bad_starts_count_as_zero_until_locked():
     today = [c for t in live.teams.values() for c in engine.team_contributions(live, t, engine.today_lineup(live, t))
              if live.players[c.pid].pos == 5 and c.sp == live.today_sp]
     assert today and not any(c.floor_zero for c in today)
+
+
+def test_late_end_of_day_save_closes_yesterday(tmp_path, monkeypatch):
+    """GitHub ran the 2:30 AM save at 8:30 AM: it must still be 'end of yesterday',
+    drawn at 11:59 PM yesterday, and must not outrank later runs."""
+    import os
+    import snapshot
+    from datetime import datetime
+    from odds.timeutil import ET
+    monkeypatch.setenv("ODDS_LOCAL_STORE", str(tmp_path))
+    fake = FakeLeague(live_mode="pre")
+    install(fake)
+    monkeypatch.setattr(snapshot, "now_et", lambda: datetime(2026, 12, 9, 8, 30, tzinfo=ET))
+    monkeypatch.setattr(sys, "argv", ["snapshot.py", "end", "--sims", "1000"])
+    assert snapshot.main() == 0
+    st_ = store_mod.Store(local_dir=str(tmp_path))
+    data = st_.read(store_mod.week_path(2027, 10))
+    end = [p for p in data["points"] if p["kind"] == "end"][0]
+    assert end["date"] == "2026-12-08" and end["t"].startswith("2026-12-08T23:59")
+    assert all(v["at"].startswith("2026-12-09T08:30") for v in data["latest"].values())
+    # a later simulation run is newer than that save
+    r = next(iter(data["latest"].values()))["result"]
+    store_mod.save_point(st_, 2027, 10, data["week"], "L", "run", "2026-12-09T19:00:00-05:00", [r])
+    assert st_.read(store_mod.week_path(2027, 10))["latest"][r["key"]]["kind"] == "run"
+
+
+def test_start_or_end_save_skipped_once_games_start(monkeypatch):
+    import snapshot
+    from datetime import datetime
+    from odds.timeutil import ET
+    install(FakeLeague(live_mode="mixed"))
+    monkeypatch.setattr(snapshot, "now_et", lambda: datetime(2026, 12, 8, 21, 0, tzinfo=ET))
+    for kind in ("start", "end"):
+        monkeypatch.setattr(sys, "argv", ["snapshot.py", kind])
+        assert snapshot.main() == 0      # skipped, nothing saved, no error
